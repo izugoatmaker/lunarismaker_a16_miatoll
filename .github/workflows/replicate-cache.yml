@@ -1,0 +1,136 @@
+name: Replicate ROM cache (HF -> GHCR + Release)
+
+on:
+  workflow_call:
+    inputs:
+      gen:
+        description: Generation ID
+        required: true
+        type: string
+      kinds:
+        description: Comma-separated kinds (ccache,source)
+        required: true
+        type: string
+    secrets:
+      HF_TOKEN:
+        required: true
+      HF_REPO:
+        required: true
+  workflow_dispatch:
+    inputs:
+      gen:
+        description: Generation ID (from HF rom/<kind>/latest.txt or run log)
+        required: true
+        type: string
+      kinds:
+        description: Comma-separated kinds
+        required: false
+        default: ccache,source
+        type: string
+
+jobs:
+  replicate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    permissions:
+      contents: write
+      packages: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+      HF_REPO: ${{ secrets.HF_REPO }}
+      GHCR_IMAGE: ghcr.io/${{ github.repository_owner }}/lunarismaker-a16-miatoll-rom-cache
+      GEN: ${{ inputs.gen }}
+      KINDS: ${{ inputs.kinds }}
+      RELEASE_TAG: rom-cache-vault
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq curl jq python3-pip zstd ca-certificates
+          python3 -m pip install --quiet --break-system-packages huggingface_hub || python3 -m pip install --quiet huggingface_hub
+          ORAS_VER="$(curl -fsSL https://api.github.com/repos/oras-project/oras/releases/latest | jq -r .tag_name | sed 's/^v//')"
+          curl -fsSL "https://github.com/oras-project/oras/releases/download/v${ORAS_VER}/oras_${ORAS_VER}_linux_amd64.tar.gz" | sudo tar -xz -C /usr/local/bin oras
+          oras version
+
+      - name: Login GHCR
+        run: echo "$GH_TOKEN" | oras login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      - name: Ensure Release vault exists
+        run: |
+          set -euo pipefail
+          if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" --target main --prerelease \
+              --title "ROM cache vault (LunarisOS A16 miatoll)" \
+              --notes "Automated ROM ccache and source snapshot mirror (split parts). Managed by workflows."
+          fi
+
+      - name: Replicate from Hugging Face to GHCR and Release
+        shell: bash
+        run: |
+          set -euo pipefail
+          source scripts/rom-common.sh
+          IFS=',' read -ra KINDS_ARR <<< "$KINDS"
+          for kind in "${KINDS_ARR[@]}"; do
+            kind="$(echo "$kind" | xargs)"
+            [ -n "$kind" ] || continue
+            work="$RUNNER_TEMP/rep-${kind}-${GEN}"
+            rm -rf "$work"; mkdir -p "$work"
+            manifest_name="${kind}-manifest.txt"
+            if ! python3 scripts/hf_cache.py download "rom/${kind}/${GEN}/${manifest_name}" "$work/$manifest_name"; then
+              echo "No manifest for $kind/$GEN on HF; skipping"
+              continue
+            fi
+            mapfile -t parts < <(manifest_parts "$work/$manifest_name")
+            if [ "${#parts[@]}" -eq 0 ]; then
+              echo "Empty manifest for $kind; skipping"
+              continue
+            fi
+            echo "Replicating $kind gen=$GEN parts=${#parts[@]}"
+            cp "$work/$manifest_name" "$work/${kind}-${GEN}-manifest.txt"
+            for p in "${parts[@]}"; do
+              python3 scripts/hf_cache.py download "rom/${kind}/${GEN}/$p" "$work/$p"
+              sha="$(awk -v f="$p" '$2==f {print $1}' "$work/$manifest_name")"
+              ( cd "$work" && echo "$sha  $p" | sha256sum -c - )
+              num="${p##*-part-}"
+              gh release upload "$RELEASE_TAG" "$work/$p" --clobber
+              ( cd "$work" && oras push --artifact-type application/vnd.lunaris.cache.v1 "$GHCR_IMAGE:${kind}-${GEN}-p${num}" "$p" >/dev/null )
+              rm -f "$work/$p"
+            done
+            gh release upload "$RELEASE_TAG" "$work/${kind}-${GEN}-manifest.txt" --clobber
+            ( cd "$work" && oras push --artifact-type application/vnd.lunaris.cache.v1 "$GHCR_IMAGE:${kind}-latest" "$manifest_name" >/dev/null )
+            rm -rf "$work"
+          done
+
+      - name: Prune old cache generations (keep 2)
+        shell: bash
+        run: |
+          set -euo pipefail
+          source scripts/rom-common.sh
+          assets="$RUNNER_TEMP/assets.tsv"
+          gh api "repos/$GH_REPO/releases/tags/$RELEASE_TAG" --jq '.assets[] | [.id,.name]|@tsv' > "$assets" || true
+          IFS=',' read -ra KINDS_ARR <<< "$KINDS"
+          for kind in "${KINDS_ARR[@]}"; do
+            kind="$(echo "$kind" | xargs)"
+            [ -n "$kind" ] || continue
+            mapfile -t keep_gens < <(awk -F'\t' -v k="$kind" '$2 ~ ("^" k "-[a-z0-9]+-manifest\\.txt$") {print $2}' "$assets" | sed -E "s/^${kind}-(.*)-manifest\\.txt$/\\1/" | sort -ru | head -2)
+            if [ "${#keep_gens[@]}" -gt 0 ]; then
+              while IFS=$'\t' read -r id name; do
+                if [[ "$name" == "${kind}-"* ]]; then
+                  keep=0
+                  for g in "${keep_gens[@]}"; do
+                    if [[ "$name" == "${kind}-${g}-"* ]]; then keep=1; fi
+                  done
+                  if [ "$keep" = 0 ]; then
+                    echo "Deleting old release asset: $name"
+                    gh api -X DELETE "repos/$GH_REPO/releases/assets/$id" >/dev/null
+                  fi
+                fi
+              done < "$assets"
+            fi
+            python3 scripts/hf_cache.py prune "$kind" 2 || echo "HF prune warning for $kind"
+          done
