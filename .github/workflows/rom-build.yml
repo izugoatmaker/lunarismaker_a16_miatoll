@@ -1,0 +1,254 @@
+name: ROM build (reusable)
+
+on:
+  workflow_call:
+    inputs:
+      runner_label:
+        required: true
+        type: string
+      fresh_source:
+        required: false
+        type: boolean
+        default: false
+      kernel_repo:
+        required: false
+        type: string
+        default: Nihal-live/Erabous_Kernel
+      kernel_ref:
+        required: false
+        type: string
+        default: a16_base
+      device_repo:
+        required: false
+        type: string
+        default: izunamaker/android_device_xiaomi_miatoll
+      device_branch:
+        required: false
+        type: string
+        default: 16.2-lunaris
+      lunch_target:
+        required: false
+        type: string
+        default: lineage_miatoll-bp4a-user
+      build_target:
+        required: false
+        type: string
+        default: bacon
+    secrets:
+      HF_TOKEN:
+        required: true
+      HF_REPO:
+        required: true
+
+jobs:
+  build:
+    runs-on: ${{ inputs.runner_label }}
+    timeout-minutes: 350
+    permissions:
+      contents: write
+      packages: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+      HF_REPO: ${{ secrets.HF_REPO }}
+      GHCR_IMAGE: ghcr.io/${{ github.repository_owner }}/lunarismaker-a16-miatoll-rom-cache
+      RELEASE_TAG: rom-cache-vault
+      ROM_ROOT: /home/runner/work/lunaris
+      ROM_DIR: /home/runner/work/lunaris/lunaris
+      CCACHE_DIR: /home/runner/.ccache
+      CCACHE_MAXSIZE: 80G
+      CCACHE_COMPRESS: "1"
+      CCACHE_COMPRESSLEVEL: "6"
+      CCACHE_SLOPPINESS: time_macros,include_file_mtime,include_file_ctime,file_macro,locale,clang_index_store,modules_install,system_headers
+      CCACHE_COMPILERCHECK: content
+      CCACHE_NOHASHDIR: "1"
+      CCACHE_BASEDIR: /home/runner/work/lunaris/lunaris
+      USE_CCACHE: "1"
+      SOURCE_DATE_EPOCH: "1798243200"
+      KBUILD_BUILD_TIMESTAMP: "Sat Dec 26 00:00:00 UTC 2026"
+      TZ: UTC
+      LC_ALL: C
+      DEVICE_BRANCH: ${{ inputs.device_branch }}
+      DEVICE_REPO: ${{ inputs.device_repo }}
+      KERNEL_REF: ${{ inputs.kernel_ref }}
+      KERNEL_REPO: ${{ inputs.kernel_repo }}
+      LUNCH_TARGET: ${{ inputs.lunch_target }}
+      BUILD_TARGET: ${{ inputs.build_target }}
+    outputs:
+      gen: ${{ steps.meta.outputs.gen }}
+      kinds: ${{ steps.summary.outputs.kinds }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set run metadata
+        id: meta
+        run: |
+          gen="$(date -u +%Y%m%dT%H%M%SZ)${GITHUB_RUN_ID}"
+          gen="$(echo "$gen" | tr 'A-Z' 'a-z')"
+          echo "GEN=$gen" >> "$GITHUB_ENV"
+          echo "gen=$gen" >> "$GITHUB_OUTPUT"
+          echo "gen=$gen"
+
+      - name: Runner info
+        run: |
+          echo "runner_label=${{ inputs.runner_label }}"
+          nproc; free -h; df -h / /home/runner /home/runner/work 2>/dev/null || df -h
+
+      - name: Install build dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            bc bison build-essential ccache curl file flex g++-multilib gcc-multilib \
+            git git-lfs gnupg gperf jq lib32ncurses-dev lib32z1-dev libelf-dev \
+            libgl1-mesa-dev liblz4-tool libncurses-dev libssl-dev libxml2-utils \
+            lz4 lzop pngcrush python3 python3-pip rsync schedtool squashfs-tools \
+            unzip xsltproc zip zlib1g-dev zstd cpio kmod
+          python3 -m pip install --quiet --break-system-packages huggingface_hub || python3 -m pip install --quiet huggingface_hub
+          mkdir -p "$HOME/.local/bin"
+          curl -fsSL https://storage.googleapis.com/git-repo-downloads/repo > "$HOME/.local/bin/repo"
+          chmod +x "$HOME/.local/bin/repo"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          ORAS_VER="$(curl -fsSL https://api.github.com/repos/oras-project/oras/releases/latest | jq -r .tag_name | sed 's/^v//')"
+          curl -fsSL "https://github.com/oras-project/oras/releases/download/v${ORAS_VER}/oras_${ORAS_VER}_linux_amd64.tar.gz" | sudo tar -xz -C /usr/local/bin oras
+          git config --global user.name "Lunaris CI"
+          git config --global user.email "ci@lunaris.local"
+          git lfs install --skip-repo
+          oras version
+          repo --version
+
+      - name: Login GHCR
+        run: echo "$GH_TOKEN" | oras login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      - name: Restore ccache from cache layers
+        id: restore_ccache
+        shell: bash
+        run: |
+          set +e
+          set -uo pipefail
+          export PATH="$HOME/.local/bin:$PATH"
+          source scripts/rom-common.sh
+          log "GEN=$GEN"
+          if restore_kind ccache; then
+            echo "restored=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "restored=false" >> "$GITHUB_OUTPUT"
+            log "No ccache restored; starting cold"
+          fi
+          mkdir -p "$CCACHE_DIR"
+          ccache -s || true
+
+      - name: Prepare ROM source
+        id: source
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.local/bin:$PATH"
+          source scripts/rom-common.sh
+          reused=false
+          if [ "${{ inputs.fresh_source }}" != "true" ]; then
+            if restore_kind source; then
+              reused=true
+            fi
+          fi
+          if [ "$reused" = "true" ]; then
+            log "Source snapshot restored; running incremental repo sync"
+            sync_repo_incremental
+            echo "source_new=false" >> "$GITHUB_OUTPUT"
+          else
+            log "Fresh repo sync"
+            init_repo_fresh
+            echo "source_new=true" >> "$GITHUB_OUTPUT"
+          fi
+          df -h "$ROM_ROOT" || true
+
+      - name: Build LunarisOS
+        id: build
+        shell: bash
+        run: |
+          set -eo pipefail
+          export PATH="$HOME/.local/bin:$PATH"
+          cd "$ROM_DIR"
+          set +u
+          source build/envsetup.sh
+          lunch "$LUNCH_TARGET"
+          ccache -z || true
+          m "$BUILD_TARGET" -j"$(nproc --all)" 2>&1 | tee "$ROM_ROOT/build.log"
+          set -u
+
+      - name: Collect ROM zip
+        id: collect
+        if: steps.build.outcome == 'success'
+        shell: bash
+        run: |
+          set -euo pipefail
+          zipfile="$(find "$ROM_DIR/out/target/product/miatoll" -maxdepth 1 -type f -name '*.zip' -printf '%T@ %p\n' | sort -n | tail -1 | cut -d' ' -f2-)"
+          [ -n "$zipfile" ] || { echo "No ROM zip found"; exit 1; }
+          mkdir -p "$GITHUB_WORKSPACE/dist"
+          cp "$zipfile" "$GITHUB_WORKSPACE/dist/"
+          echo "ROM_ZIP=$GITHUB_WORKSPACE/dist/$(basename "$zipfile")" >> "$GITHUB_ENV"
+          ls -lh "$GITHUB_WORKSPACE/dist/"
+
+      - name: Show ccache stats
+        if: always()
+        run: |
+          ccache -s || true
+          ccache -z >/dev/null 2>&1 || true
+
+      - name: Save ccache to Hugging Face
+        id: save_ccache
+        if: always()
+        continue-on-error: true
+        shell: bash
+        run: |
+          source scripts/rom-common.sh
+          if save_kind ccache; then
+            echo "saved=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "saved=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Save source snapshot to Hugging Face
+        id: save_source
+        if: always() && steps.source.outputs.source_new == 'true'
+        continue-on-error: true
+        shell: bash
+        run: |
+          source scripts/rom-common.sh
+          if save_kind source; then
+            echo "saved=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "saved=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Summarize saved cache generations
+        id: summary
+        if: always()
+        run: |
+          kinds=""
+          if [ "${{ steps.save_ccache.outputs.saved }}" = "true" ]; then kinds="ccache"; fi
+          if [ "${{ steps.save_source.outputs.saved }}" = "true" ]; then kinds="${kinds:+$kinds,}source"; fi
+          echo "kinds=$kinds" >> "$GITHUB_OUTPUT"
+          echo "Cache kinds saved to HF: ${kinds:-none}"
+
+      - name: Upload ROM artifact
+        if: steps.build.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: LunarisOS-A16-miatoll-${{ steps.meta.outputs.gen }}
+          path: dist/*.zip
+          if-no-files-found: error
+          retention-days: 14
+
+  replicate:
+    needs: build
+    if: ${{ always() && needs.build.outputs.kinds != '' }}
+    uses: ./.github/workflows/replicate-cache.yml
+    with:
+      gen: ${{ needs.build.outputs.gen }}
+      kinds: ${{ needs.build.outputs.kinds }}
+    secrets:
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+      HF_REPO: ${{ secrets.HF_REPO }}
