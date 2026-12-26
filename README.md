@@ -25,3 +25,25 @@ Not used: Blacksmith Sticky Disk ($0.50/GB-month, not free).
 3,000 free 2-vCPU minutes per month; a 16-vCPU runner consumes 8× (≈375 min/month).
 
 > Do not delete the `ccache-vault` release while a run is active.
+
+## LunarisOS Android 16 ROM (miatoll)
+
+Workflows:
+- `.github/workflows/warm-ccache.yml` — one-time / refresh: fresh `repo sync` + cold build on Blacksmith 16vcpu (750 GB), saves ccache + source snapshot to Hugging Face, then replicates to GHCR + GitHub Release vault via a free GitHub-hosted job.
+- `.github/workflows/build-rom.yml` — normal cached build: restores ccache/source snapshot, incremental `repo sync`, builds `m bacon`, updates ccache generation, uploads ROM zip artifact.
+- `.github/workflows/replicate-cache.yml` — reusable / manual mirror: `HF -> GHCR (OCI tags) + GitHub Release rom-cache-vault`, keeps newest 2 generations.
+- `.github/workflows/rom-build.yml` — shared reusable build pipeline used by both wrappers.
+
+ROM source config (generated local manifest per run):
+- LunarisOS: `Lunaris-AOSP/android` branch `16.2`
+- device: `izunamaker/android_device_xiaomi_miatoll@16.2-lunaris`
+- kernel: `Nihal-live/Erabous_Kernel@a16_base` -> `kernel/xiaomi/sm6250`
+- lunch: `lineage_miatoll-bp4a-user`, build: `m bacon`
+
+ROM cache layers (all free):
+1. Hugging Face dataset `izuna11/lunaris-ccache` (`HF_TOKEN`, `HF_REPO` repo secrets) — primary big store for ccache + source snapshot
+2. GHCR OCI artifacts `ghcr.io/izugoatmaker/lunarismaker-a16-miatoll-rom-cache` — fast restore mirror
+3. GitHub Release `rom-cache-vault` — durable split-part fallback (keep 2 gens)
+4. Blacksmith colocated Actions cache — kernel workflow
+
+Fixed environment for deterministic ccache hits: fixed path `/home/runner/work/lunaris/lunaris`, `KBUILD_BUILD_TIMESTAMP="Sat Dec 26 00:00:00 UTC 2026"`, `SOURCE_DATE_EPOCH=1798243200`, `CCACHE_MAXSIZE=80G`, fixed sloppiness.
