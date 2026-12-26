@@ -1,9 +1,12 @@
 # Custom kernel build (Erabous_Kernel, bare/normal — no KSU/SukiSU/SUSFS/KPM)
-# Runs on Blacksmith runners by default and uses MULTI-LAYER massive ccache:
-#   L1  Blacksmith Sticky Disk mounted at ~/.ccache (NVMe/Ceph, hot-loaded, auto-committed)
-#   L2  actions/cache — transparently redirected to Blacksmith colocated cache (~400 MB/s)
-#   L3  GitHub Release "ccache-vault" — 1.8 GB split assets, saved on EVERY run, 2 gens kept
-#   L4  Optional Cloudflare R2 / S3 (rclone incremental sync) when R2_* secrets exist
+# Runs on Blacksmith runners by default and uses a 100% FREE multi-layer ccache:
+#   L1  actions/cache — transparently redirected to Blacksmith colocated cache
+#       (~400 MB/s, 25 GB free per repo per week)
+#   L2  GitHub Release "ccache-vault" — completely free, 1.8 GB split assets,
+#       saved on EVERY run (even failures), 2 generations kept
+#   L3  Optional Cloudflare R2 / S3 (10 GB free tier, rclone incremental sync)
+#       when R2_* repo secrets exist
+# NOTE: Blacksmith Sticky Disk is intentionally NOT used ($0.50/GB-month, not free).
 name: Build Custom Kernel (ccache vault)
 
 on:
@@ -166,15 +169,6 @@ jobs:
           path: ${{ env.NEUTRON_DIR }}
           key: ${{ steps.neutron-cache.outputs.cache-primary-key }}
 
-      # L1: Blacksmith Sticky Disk — instant mount (no download), auto-committed
-      # at job end even if the build fails. Only on Blacksmith runners.
-      - name: Mount ccache sticky disk (Blacksmith L1)
-        if: startsWith(github.event.inputs.runner_label || 'blacksmith-16vcpu-ubuntu-2404', 'blacksmith-')
-        uses: useblacksmith/stickydisk@v1
-        with:
-          key: erabous-ccache-a16-base-v1
-          path: /home/runner/.ccache
-
       - name: Check ccache state
         id: ccache-state
         run: |
@@ -187,7 +181,7 @@ jobs:
           ENTRIES=$(find "$CCACHE_DIR" -type f 2>/dev/null | wc -l)
           if [ "$ENTRIES" -gt 0 ]; then
             echo "has_data=true" >> "$GITHUB_OUTPUT"
-            echo "Sticky disk already has $ENTRIES ccache files:"
+            echo "ccache dir already has $ENTRIES cached files:"
             du -sh "$CCACHE_DIR"
           else
             echo "has_data=false" >> "$GITHUB_OUTPUT"
@@ -196,7 +190,7 @@ jobs:
 
       # L2: actions/cache — on Blacksmith runners this is automatically redirected
       # to the colocated Blacksmith cache (~400 MB/s, no workflow change needed).
-      - name: Restore ccache from Actions cache (L2)
+      - name: Restore ccache from Actions cache (L1 - Blacksmith colocated)
         id: ccache-restore
         if: github.event.inputs.clean_ccache != 'true' && steps.ccache-state.outputs.has_data != 'true'
         uses: actions/cache/restore@v4
@@ -208,7 +202,7 @@ jobs:
             ccache-${{ runner.os }}-${{ env.NEUTRON_TAG }}-
 
       # L3: GitHub Release vault — persistent mass storage, survives cache eviction.
-      - name: Restore ccache vault (L3)
+      - name: Restore ccache vault (L2 - GitHub Release)
         id: vault-restore
         if: github.event.inputs.clean_ccache != 'true' && steps.ccache-state.outputs.has_data != 'true' && steps.ccache-restore.outputs.cache-hit != 'true'
         run: |
@@ -244,7 +238,7 @@ jobs:
       # L4: Optional Cloudflare R2 / S3 via rclone (incremental sync).
       # Activates automatically when repo secrets R2_ENDPOINT/R2_BUCKET/
       # R2_ACCESS_KEY_ID/R2_SECRET_ACCESS_KEY are set.
-      - name: Restore ccache from R2 (L4)
+      - name: Restore ccache from R2 (L3 - optional free tier)
         if: github.event.inputs.clean_ccache != 'true' && steps.ccache-state.outputs.has_data != 'true' && steps.ccache-restore.outputs.cache-hit != 'true' && steps.vault-restore.outputs.restored != 'true' && env.R2_ENDPOINT != '' && env.R2_BUCKET != ''
         env:
           RCLONE_CONFIG_R2_TYPE: s3
@@ -295,7 +289,7 @@ jobs:
           test -f kernel/out/arch/arm64/boot/Image
           echo "verified: no KSU/SUSFS/KPM config; Image built"
 
-      - name: Save ccache to Actions cache (L2 backup)
+      - name: Save ccache to Actions cache (L1)
         if: ${{ !cancelled() && github.event.inputs.clean_ccache != 'true' }}
         continue-on-error: true
         uses: actions/cache/save@v4
@@ -303,7 +297,7 @@ jobs:
           path: /home/runner/.ccache
           key: ccache-${{ runner.os }}-${{ env.NEUTRON_TAG }}-${{ hashFiles('kernel/arch/arm64/configs/vendor/xiaomi/miatoll_defconfig', 'kernel/build.sh', 'kernel/Makefile') }}-${{ github.run_id }}-${{ github.run_attempt }}
 
-      - name: Save ccache vault (L3 — every run, even on failure)
+      - name: Save ccache vault (L2 - every run, even on failure)
         if: always()
         continue-on-error: true
         timeout-minutes: 45
@@ -347,7 +341,7 @@ jobs:
           fi
           echo "Vault generations kept: $(gh release view "$VAULT_TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | sed -n 's/^ccache-\([^-]*\)-part-[0-9][0-9]*$/\1/p' | sort -u | tr '\n' ' ')"
 
-      - name: Save ccache to R2 (L4 — incremental, every run)
+      - name: Save ccache to R2 (L3 - incremental, every run)
         if: always() && env.R2_ENDPOINT != '' && env.R2_BUCKET != ''
         continue-on-error: true
         timeout-minutes: 45
