@@ -7,7 +7,7 @@ massive persistent ccache**.
 ## Workflow
 - `.github/workflows/build-kernel.yml` — **Build Custom Kernel (ccache vault)**
 - Manual: Actions → Build Custom Kernel (ccache vault) → Run workflow
-- Runner: `blacksmith-8vcpu-ubuntu-2404` by default (8 vCPU / 32 GB RAM / 160 GB disk).
+- Runner: `blacksmith-16vcpu-ubuntu-2404` by default (16 vCPU / 64 GB RAM / 750 GB disk).
   Set `runner_label` to `ubuntu-24.04` to fall back to GitHub-hosted.
 - Artifact: `Erabous-Bare-<version>-miatoll` (AnyKernel3 flashable zip)
 
