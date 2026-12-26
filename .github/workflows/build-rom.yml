@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       runner_label:
-        description: Runner label (must be a Blacksmith 16vcpu/750GB runner; ubuntu-24.04 is too small for a full ROM)
+        description: "Runner label: blacksmith-16vcpu-ubuntu-2404 (default) | nscloud-ubuntu-24.04-amd64-16x64 (Namespace trial, 288GB) | warp-ubuntu-latest-x64-16x-xfast (WarpBuild, 256GB) | self-hosted"
         default: blacksmith-16vcpu-ubuntu-2404
         type: string
       fresh_source:
