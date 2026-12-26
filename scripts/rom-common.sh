@@ -56,7 +56,7 @@ sync_repo_incremental() {
 }
 
 manifest_parts() {
-  awk 'NF==2 && $1 ~ /^[0-9a-f]{64}$/ {print $2}' "$1"
+  awk 'NF==2 && length($1)==64 && $1 ~ /^[0-9a-f]+$/ {print $2}' "$1"
 }
 
 manifest_gen() {
