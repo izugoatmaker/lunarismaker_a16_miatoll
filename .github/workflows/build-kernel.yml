@@ -61,6 +61,8 @@ env:
   VAULT_KEEP: 2
   KBUILD_BUILD_USER: bagaasadit
   KBUILD_BUILD_HOST: builder
+  KBUILD_BUILD_TIMESTAMP: "Sat Dec 26 00:00:00 UTC 2026"
+  CCACHE_SLOPPINESS: "time_macros,include_file_mtime,include_file_ctime,modules_install,file_macro,locale,clang_index_store"
   GH_TOKEN: ${{ github.token }}
 
 jobs:
@@ -257,6 +259,10 @@ jobs:
             --fast-list --transfers 16 --checkers 32 --stats-one-line --stats 15s
           du -sh "$CCACHE_DIR"
 
+      - name: Reset ccache stats for this build
+        run: |
+          ccache -z || true
+
       - name: Build bare kernel
         id: build
         working-directory: kernel
@@ -264,6 +270,8 @@ jobs:
           NEUTRON_DIR: ${{ env.NEUTRON_DIR }}
           CCACHE_DIR: ${{ env.CCACHE_DIR }}
           CCACHE_MAXSIZE: ${{ env.CCACHE_MAXSIZE }}
+          CCACHE_SLOPPINESS: ${{ env.CCACHE_SLOPPINESS }}
+          KBUILD_BUILD_TIMESTAMP: ${{ env.KBUILD_BUILD_TIMESTAMP }}
         run: |
           set -o pipefail
           chmod +x build.sh
