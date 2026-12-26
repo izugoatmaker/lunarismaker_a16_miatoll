@@ -1,0 +1,45 @@
+name: Warm ROM ccache (LunarisOS A16 miatoll)
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner_label:
+        description: Runner label (must be a Blacksmith 16vcpu/750GB runner; ubuntu-24.04 is too small for a full ROM)
+        default: blacksmith-16vcpu-ubuntu-2404
+        type: string
+      kernel_ref:
+        description: Erabous_Kernel branch for kernel/xiaomi/sm6250
+        default: a16_base
+        type: string
+      device_branch:
+        description: Device tree branch (izunamaker/android_device_xiaomi_miatoll)
+        default: 16.2-lunaris
+        type: string
+      lunch_target:
+        description: Lunch target
+        default: lineage_miatoll-bp4a-user
+        type: string
+      build_target:
+        description: Build target passed to m
+        default: bacon
+        type: string
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  rom:
+    uses: ./.github/workflows/rom-build.yml
+    with:
+      runner_label: ${{ inputs.runner_label }}
+      fresh_source: true
+      kernel_repo: Nihal-live/Erabous_Kernel
+      kernel_ref: ${{ inputs.kernel_ref }}
+      device_repo: izunamaker/android_device_xiaomi_miatoll
+      device_branch: ${{ inputs.device_branch }}
+      lunch_target: ${{ inputs.lunch_target }}
+      build_target: ${{ inputs.build_target }}
+    secrets:
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+      HF_REPO: ${{ secrets.HF_REPO }}
