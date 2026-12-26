@@ -1,0 +1,297 @@
+# Custom kernel build (Erabous_Kernel a16_base, bare/normal — no KSU/SukiSU/SUSFS/KPM)
+# with MASSIVE persistent ccache: Actions cache + GitHub Release "ccache-vault"
+# (release assets are split into 1.8 GB parts, saved on EVERY run even on failure,
+# and two newest generations are kept).
+name: Build Custom Kernel (ccache vault)
+
+on:
+  workflow_dispatch:
+    inputs:
+      kernel_repo:
+        description: "Kernel repo owner/name"
+        default: "Nihal-live/Erabous_Kernel"
+      kernel_ref:
+        description: "Branch/tag/SHA to build"
+        default: "a16_base"
+      version_name:
+        description: "Version override (e.g. v1.0.0); empty = defconfig localversion"
+        default: ""
+      neutron_tag:
+        description: "Neutron Clang release tag"
+        default: "06092026"
+      clean_ccache:
+        description: "Ignore all caches (cold build)"
+        type: boolean
+        default: false
+      haptics_test:
+        description: "Run aw8624 haptics self-test before building"
+        type: boolean
+        default: true
+      release:
+        description: "Release: none = artifact only | test | prerelease | stable"
+        type: choice
+        default: none
+        options:
+          - none
+          - test
+          - prerelease
+          - stable
+
+# Never cancel a running build: cancelled runs would skip the ccache save.
+concurrency:
+  group: kernel-build-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+env:
+  NEUTRON_TAG: ${{ github.event.inputs.neutron_tag || '06092026' }}
+  NEUTRON_DIR: /home/runner/neutron-clang
+  CCACHE_DIR: /home/runner/.ccache
+  CCACHE_MAXSIZE: 10G
+  CCACHE_COMPRESS: 1
+  VAULT_TAG: ccache-vault
+  VAULT_KEEP: 2
+  KBUILD_BUILD_USER: bagaasadit
+  KBUILD_BUILD_HOST: builder
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  build:
+    name: Build bare miatoll kernel (+ ccache vault)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+
+    steps:
+      - name: Checkout kernel
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.event.inputs.kernel_repo || 'Nihal-live/Erabous_Kernel' }}
+          ref: ${{ github.event.inputs.kernel_ref || 'a16_base' }}
+          path: kernel
+          fetch-depth: 1
+
+      - name: Test haptics logic
+        if: github.event.inputs.haptics_test != 'false'
+        working-directory: kernel
+        run: python3 tools/testing/selftests/aw8624/run.py
+
+      - name: Show build inputs
+        working-directory: kernel
+        env:
+          VERSION_NAME: ${{ github.event.inputs.version_name || '' }}
+        run: |
+          set -euo pipefail
+          DEFCONFIG=arch/arm64/configs/vendor/xiaomi/miatoll_defconfig
+          if [ -n "${VERSION_NAME:-}" ]; then
+            NEW_LOCALVER="-Erabous-${VERSION_NAME}"
+            if grep -q '^CONFIG_LOCALVERSION=' "$DEFCONFIG"; then
+              sed -i "s/^CONFIG_LOCALVERSION=.*/CONFIG_LOCALVERSION=\"${NEW_LOCALVER}\"/" "$DEFCONFIG"
+            else
+              echo "CONFIG_LOCALVERSION=\"${NEW_LOCALVER}\"" >> "$DEFCONFIG"
+            fi
+          fi
+          LOCALVER=$(sed -n 's/^CONFIG_LOCALVERSION=//p' "$DEFCONFIG" | tr -d '"')
+          ERABOUS_VER=${LOCALVER#-Erabous-}
+          [ -n "$ERABOUS_VER" ] || ERABOUS_VER="unknown"
+          echo "ERABOUS_VER=${ERABOUS_VER}" >> "$GITHUB_ENV"
+          echo "Build version: ${ERABOUS_VER} (localversion ${LOCALVER})"
+          echo "Kernel source: ${{ github.event.inputs.kernel_repo || 'Nihal-live/Erabous_Kernel' }} @ ${{ github.event.inputs.kernel_ref || 'a16_base' }}"
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android \
+                      /usr/share/swift /opt/hostedtoolcache/CodeQL \
+                      /usr/local/share/boost /usr/lib/jvm 2>/dev/null || true
+          df -h /
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y --no-install-recommends \
+            clang lld llvm zip ccache pigz zstd bc bison flex \
+            libssl-dev libelf-dev lz4 lzop
+          ccache --version | head -1
+
+      - name: Restore Neutron Clang
+        id: neutron-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.NEUTRON_DIR }}
+          key: neutron-clang-${{ runner.os }}-${{ env.NEUTRON_TAG }}
+
+      - name: Install Neutron Clang
+        run: |
+          set -euo pipefail
+          CLANG="$NEUTRON_DIR/bin/clang"
+          if [ ! -x "$CLANG" ]; then
+            TAR="/tmp/neutron-clang-${NEUTRON_TAG}.tar.zst"
+            URL="https://github.com/Neutron-Toolchains/clang-build-catalogue/releases/download/${NEUTRON_TAG}/neutron-clang-${NEUTRON_TAG}.tar.zst"
+            curl -fL --retry 5 --retry-delay 5 --connect-timeout 20 -o "$TAR" "$URL"
+            rm -rf "$NEUTRON_DIR"; mkdir -p "$NEUTRON_DIR"
+            tar --use-compress-program=unzstd -xf "$TAR" -C "$NEUTRON_DIR" || tar -I zstd -xf "$TAR" -C "$NEUTRON_DIR"
+            rm -f "$TAR"
+            if [ ! -x "$CLANG" ]; then
+              FOUND=$(find "$NEUTRON_DIR" -maxdepth 4 -type f -name clang -path '*/bin/*' | head -1)
+              [ -n "$FOUND" ] && NEUTRON_DIR=$(dirname "$(dirname "$FOUND")")
+              echo "NEUTRON_DIR=$NEUTRON_DIR" >> "$GITHUB_ENV"
+              CLANG="$NEUTRON_DIR/bin/clang"
+            fi
+          fi
+          "$CLANG" --version | head -2
+
+      - name: Save Neutron Clang
+        if: steps.neutron-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.NEUTRON_DIR }}
+          key: ${{ steps.neutron-cache.outputs.cache-primary-key }}
+
+      - name: Restore ccache (GitHub Actions cache — fast path)
+        id: ccache-restore
+        if: github.event.inputs.clean_ccache != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: /home/runner/.ccache
+          key: ccache-${{ runner.os }}-${{ env.NEUTRON_TAG }}-${{ hashFiles('kernel/arch/arm64/configs/vendor/xiaomi/miatoll_defconfig', 'kernel/build.sh', 'kernel/Makefile') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ccache-${{ runner.os }}-${{ env.NEUTRON_TAG }}-${{ hashFiles('kernel/arch/arm64/configs/vendor/xiaomi/miatoll_defconfig', 'kernel/build.sh', 'kernel/Makefile') }}-
+            ccache-${{ runner.os }}-${{ env.NEUTRON_TAG }}-
+
+      - name: Restore ccache vault (Release assets — persistent mass storage)
+        if: github.event.inputs.clean_ccache != 'true' && steps.ccache-restore.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          echo "Actions cache miss -> trying ccache vault release '$VAULT_TAG'"
+          ASSETS=$(gh release view "$VAULT_TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' 2>/dev/null || true)
+          if [ -z "$ASSETS" ]; then
+            echo "No cache vault found yet — cold start"
+            exit 0
+          fi
+          LATEST=$(printf '%s\n' "$ASSETS" | sed -n 's/^ccache-\([^-]*\)-part-[0-9][0-9]*$/\1/p' | sort -u | tail -1)
+          if [ -z "$LATEST" ]; then
+            echo "Vault release exists but has no cache parts yet — cold start"
+            exit 0
+          fi
+          mkdir -p "$RUNNER_TEMP/vault" "$CCACHE_DIR"
+          COUNT=0
+          for A in $(printf '%s\n' "$ASSETS" | grep -E "^ccache-${LATEST}-part-[0-9]+$" | sort); do
+            echo "Downloading asset: $A"
+            gh release download "$VAULT_TAG" --repo "$GITHUB_REPOSITORY" --pattern "$A" --dir "$RUNNER_TEMP/vault" --clobber
+            COUNT=$((COUNT + 1))
+          done
+          if [ "$COUNT" -eq 0 ]; then
+            echo "No downloadable parts for generation $LATEST — cold start"
+            exit 0
+          fi
+          cat "$RUNNER_TEMP/vault"/ccache-${LATEST}-part-* | tar -xf - -C "$HOME"
+          echo "Restored ccache vault generation $LATEST ($COUNT parts)"
+          du -sh "$CCACHE_DIR" || true
+
+      - name: Build bare kernel
+        id: build
+        working-directory: kernel
+        env:
+          NEUTRON_DIR: ${{ env.NEUTRON_DIR }}
+        run: |
+          set -o pipefail
+          chmod +x build.sh
+          ./build.sh 2>&1 | tee "$RUNNER_TEMP/build.log"
+
+      - name: Show ccache stats
+        if: always()
+        run: |
+          ccache -s 2>/dev/null | head -25 || true
+          du -sh "$CCACHE_DIR" 2>/dev/null || true
+
+      - name: Verify no KernelSU in config
+        run: |
+          set -euo pipefail
+          if grep -qE '^CONFIG_(KSU|KSU_SUSFS|KPM)=' kernel/out/.config; then
+            echo "::error::unexpected root config in out/.config"
+            grep -nE '^CONFIG_(KSU|KSU_SUSFS|KPM)' kernel/out/.config || true
+            exit 1
+          fi
+          test -f kernel/out/arch/arm64/boot/Image
+          echo "verified: no KSU/SUSFS/KPM config; Image built"
+
+      - name: Save ccache to Actions cache (fast path)
+        if: ${{ !cancelled() && steps.ccache-restore.outputs.cache-hit != 'true' && steps.ccache-restore.outputs.cache-primary-key != '' }}
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: /home/runner/.ccache
+          key: ${{ steps.ccache-restore.outputs.cache-primary-key }}
+
+      - name: Save ccache vault (Release assets — saved on every run, even on failure)
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 45
+        run: |
+          set -euo pipefail
+          if [ ! -d "$CCACHE_DIR" ] || [ -z "$(ls -A "$CCACHE_DIR" 2>/dev/null)" ]; then
+            echo "No ccache data to save"
+            exit 0
+          fi
+          GEN=$(date -u +%Y%m%dT%H%M%SZ)${GITHUB_RUN_ID}
+          OUT="$RUNNER_TEMP/vault-out"
+          rm -rf "$OUT"; mkdir -p "$OUT"
+          echo "Packing $CCACHE_DIR ..."
+          tar -C "$HOME" -cf "$OUT/ccache.tar" .ccache
+          echo "Splitting into 1.8 GB parts (gen $GEN) ..."
+          split -b 1800M -d -a 3 "$OUT/ccache.tar" "$OUT/ccache-${GEN}-part-"
+          rm -f "$OUT/ccache.tar"
+          ls -lh "$OUT"
+          if ! gh release view "$VAULT_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Creating vault release '$VAULT_TAG'"
+            gh release create "$VAULT_TAG" --repo "$GITHUB_REPOSITORY" \
+              --title "CCache Vault" \
+              --notes "Persistent ccache store for kernel builds. Managed automatically by the Build Custom Kernel workflow. Do not delete while a run is restoring." \
+              --latest=false
+          fi
+          gh release upload "$VAULT_TAG" "$OUT"/ccache-${GEN}-part-* --repo "$GITHUB_REPOSITORY" --clobber
+          echo "Uploaded generation $GEN"
+          # Prune old generations, keep newest VAULT_KEEP
+          ASSETS=$(gh release view "$VAULT_TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
+          GENS=$(printf '%s\n' "$ASSETS" | sed -n 's/^ccache-\([^-]*\)-part-[0-9][0-9]*$/\1/p' | sort -u)
+          COUNT=$(printf '%s\n' "$GENS" | grep -c . || true)
+          KEEP=${VAULT_KEEP:-2}
+          if [ "$COUNT" -gt "$KEEP" ]; then
+            printf '%s\n' "$GENS" | head -n $((COUNT - KEEP)) | while read -r G; do
+              [ -n "$G" ] || continue
+              echo "Pruning old vault generation $G"
+              for A in $(printf '%s\n' "$ASSETS" | grep -E "^ccache-${G}-part-[0-9]+$"); do
+                gh release delete-asset "$VAULT_TAG" "$A" --repo "$GITHUB_REPOSITORY" --yes || true
+              done
+            done
+          fi
+          echo "Vault generations kept: $(gh release view "$VAULT_TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | sed -n 's/^ccache-\([^-]*\)-part-[0-9][0-9]*$/\1/p' | sort -u | tr '\n' ' ')"
+
+      - name: Upload kernel zip artifact
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Erabous-Bare-${{ env.ERABOUS_VER }}-miatoll
+          path: kernel/AnyKernel/Erabous-Kernel-*.zip
+          if-no-files-found: error
+
+      - name: Create GitHub Release
+        if: success() && github.event.inputs.release != 'none' && github.event.inputs.release != ''
+        env:
+          RELEASE_MODE: ${{ github.event.inputs.release }}
+        run: |
+          set -euo pipefail
+          TAG="v${ERABOUS_VER}"
+          case "$RELEASE_MODE" in
+            test) TAG="${TAG}-test"; PRE="--prerelease" ;;
+            prerelease) PRE="--prerelease" ;;
+            stable) PRE="" ;;
+          esac
+          gh release create "$TAG" kernel/AnyKernel/Erabous-Kernel-*.zip \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "${{ github.sha }}" \
+            --title "Erabous Kernel ${ERABOUS_VER} (miatoll, bare)" \
+            --notes "Bare kernel build from ${{ github.event.inputs.kernel_repo || 'Nihal-live/Erabous_Kernel' }} @ ${{ github.event.inputs.kernel_ref || 'a16_base' }}, commit $(git -C kernel rev-parse --short HEAD). No KernelSU/SukiSU/SUSFS/KPM." \
+            $PRE || true
