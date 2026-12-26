@@ -11,7 +11,7 @@ on:
     inputs:
       runner_label:
         description: "Runner label (Blacksmith default; ubuntu-24.04 = GitHub-hosted fallback)"
-        default: "blacksmith-8vcpu-ubuntu-2404"
+        default: "blacksmith-16vcpu-ubuntu-2404"
       kernel_repo:
         description: "Kernel repo owner/name"
         default: "Nihal-live/Erabous_Kernel"
@@ -68,7 +68,7 @@ env:
 jobs:
   build:
     name: Build bare miatoll kernel (multi-layer ccache)
-    runs-on: ${{ github.event.inputs.runner_label || 'blacksmith-8vcpu-ubuntu-2404' }}
+    runs-on: ${{ github.event.inputs.runner_label || 'blacksmith-16vcpu-ubuntu-2404' }}
     timeout-minutes: 360
     env:
       R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
@@ -111,7 +111,7 @@ jobs:
           echo "ERABOUS_VER=${ERABOUS_VER}" >> "$GITHUB_ENV"
           echo "Build version: ${ERABOUS_VER} (localversion ${LOCALVER})"
           echo "Kernel source: ${{ github.event.inputs.kernel_repo || 'Nihal-live/Erabous_Kernel' }} @ ${{ github.event.inputs.kernel_ref || 'a16_base' }}"
-          echo "Runner label : ${{ github.event.inputs.runner_label || 'blacksmith-8vcpu-ubuntu-2404' }}"
+          echo "Runner label : ${{ github.event.inputs.runner_label || 'blacksmith-16vcpu-ubuntu-2404' }}"
 
       - name: Runner info + free disk space
         run: |
@@ -169,7 +169,7 @@ jobs:
       # L1: Blacksmith Sticky Disk — instant mount (no download), auto-committed
       # at job end even if the build fails. Only on Blacksmith runners.
       - name: Mount ccache sticky disk (Blacksmith L1)
-        if: startsWith(github.event.inputs.runner_label || 'blacksmith-8vcpu-ubuntu-2404', 'blacksmith-')
+        if: startsWith(github.event.inputs.runner_label || 'blacksmith-16vcpu-ubuntu-2404', 'blacksmith-')
         uses: useblacksmith/stickydisk@v1
         with:
           key: erabous-ccache-a16-base-v1
