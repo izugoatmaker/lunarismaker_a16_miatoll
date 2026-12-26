@@ -1,19 +1,25 @@
 # lunarismaker_a16_miatoll — Kernel CI
 
-This repo builds the custom **Erabous_Kernel** (`Nihal-live/Erabous_Kernel`, branch `a16_base` by default)
-as a bare/normal kernel (no KernelSU / SukiSU / SUSFS / KPM) and keeps a **massive persistent ccache**
-online so builds stay fast.
+Builds **Erabous_Kernel** (`Nihal-live/Erabous_Kernel`, branch `a16_base` by default)
+as a bare/normal kernel (no KernelSU / SukiSU / SUSFS / KPM) with a **multi-layer
+massive persistent ccache**.
 
 ## Workflow
 - `.github/workflows/build-kernel.yml` — **Build Custom Kernel (ccache vault)**
-- Manual run: Actions → Build Custom Kernel (ccache vault) → Run workflow
-- Output: artifact `Erabous-Bare-<version>-miatoll` (flashable AnyKernel3 zip)
+- Manual: Actions → Build Custom Kernel (ccache vault) → Run workflow
+- Runner: `blacksmith-8vcpu-ubuntu-2404` by default (8 vCPU / 32 GB RAM / 160 GB disk).
+  Set `runner_label` to `ubuntu-24.04` to fall back to GitHub-hosted.
+- Artifact: `Erabous-Bare-<version>-miatoll` (AnyKernel3 flashable zip)
 
-## Massive ccache storage (3 layers)
-1. **GitHub Actions cache** — fast restore path (10 GB repo quota).
-2. **Release `ccache-vault`** — every run packs `~/.ccache` into 1.8 GB parts and
-   uploads them to the `ccache-vault` release; saved even when a build fails,
-   kept across the 7-day Actions-cache eviction, newest 2 generations retained.
-3. **Optional external** — Cloudflare R2 / Backblaze B2 via rclone if ever needed.
+## Multi-layer ccache (fastest + biggest)
+| Layer | Where | Speed / role |
+|---|---|---|
+| L1 | **Blacksmith Sticky Disk** mounted at `~/.ccache` | Hot-loaded NVMe/Ceph, auto-committed every job (even failed builds) |
+| L2 | **actions/cache** → transparently redirected to Blacksmith colocated cache on Blacksmith runners | ~400 MB/s, backup for L1 |
+| L3 | **GitHub Release `ccache-vault`** (1.8 GB split parts, newest 2 generations kept) | Persistent mass storage, survives cache eviction; restored if L1/L2 miss |
+| L4 | **Cloudflare R2 / S3 via rclone** (optional, incremental sync) | Activates automatically when repo secrets `R2_ENDPOINT`, `R2_BUCKET`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` exist |
 
-> Do not delete the `ccache-vault` release manually while a run is restoring.
+Every run saves to L2/L3/L4 even when the kernel build fails (`if: always()`), and runs are
+serialized (not cancelled) so the cache is never left half-written.
+
+> Do not delete the `ccache-vault` release or sticky disk `erabous-ccache-a16-base-v1` while a run is active.
