@@ -1,12 +1,17 @@
-# Custom kernel build (Erabous_Kernel a16_base, bare/normal — no KSU/SukiSU/SUSFS/KPM)
-# with MASSIVE persistent ccache: Actions cache + GitHub Release "ccache-vault"
-# (release assets are split into 1.8 GB parts, saved on EVERY run even on failure,
-# and two newest generations are kept).
+# Custom kernel build (Erabous_Kernel, bare/normal — no KSU/SukiSU/SUSFS/KPM)
+# Runs on Blacksmith runners by default and uses MULTI-LAYER massive ccache:
+#   L1  Blacksmith Sticky Disk mounted at ~/.ccache (NVMe/Ceph, hot-loaded, auto-committed)
+#   L2  actions/cache — transparently redirected to Blacksmith colocated cache (~400 MB/s)
+#   L3  GitHub Release "ccache-vault" — 1.8 GB split assets, saved on EVERY run, 2 gens kept
+#   L4  Optional Cloudflare R2 / S3 (rclone incremental sync) when R2_* secrets exist
 name: Build Custom Kernel (ccache vault)
 
 on:
   workflow_dispatch:
     inputs:
+      runner_label:
+        description: "Runner label (Blacksmith default; ubuntu-24.04 = GitHub-hosted fallback)"
+        default: "blacksmith-8vcpu-ubuntu-2404"
       kernel_repo:
         description: "Kernel repo owner/name"
         default: "Nihal-live/Erabous_Kernel"
@@ -20,7 +25,7 @@ on:
         description: "Neutron Clang release tag"
         default: "06092026"
       clean_ccache:
-        description: "Ignore all caches (cold build)"
+        description: "Wipe/ignore all caches (cold build)"
         type: boolean
         default: false
       haptics_test:
@@ -37,7 +42,8 @@ on:
           - prerelease
           - stable
 
-# Never cancel a running build: cancelled runs would skip the ccache save.
+# Serialize runs: never cancel (cancelled runs would skip cache saves), and no
+# two jobs may write the vault / sticky disk / R2 at the same time.
 concurrency:
   group: kernel-build-${{ github.ref }}
   cancel-in-progress: false
@@ -49,7 +55,7 @@ env:
   NEUTRON_TAG: ${{ github.event.inputs.neutron_tag || '06092026' }}
   NEUTRON_DIR: /home/runner/neutron-clang
   CCACHE_DIR: /home/runner/.ccache
-  CCACHE_MAXSIZE: 10G
+  CCACHE_MAXSIZE: 12G
   CCACHE_COMPRESS: 1
   VAULT_TAG: ccache-vault
   VAULT_KEEP: 2
@@ -59,9 +65,14 @@ env:
 
 jobs:
   build:
-    name: Build bare miatoll kernel (+ ccache vault)
-    runs-on: ubuntu-24.04
+    name: Build bare miatoll kernel (multi-layer ccache)
+    runs-on: ${{ github.event.inputs.runner_label || 'blacksmith-8vcpu-ubuntu-2404' }}
     timeout-minutes: 360
+    env:
+      R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+      R2_BUCKET: ${{ secrets.R2_BUCKET }}
+      R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+      R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
 
     steps:
       - name: Checkout kernel
@@ -98,9 +109,12 @@ jobs:
           echo "ERABOUS_VER=${ERABOUS_VER}" >> "$GITHUB_ENV"
           echo "Build version: ${ERABOUS_VER} (localversion ${LOCALVER})"
           echo "Kernel source: ${{ github.event.inputs.kernel_repo || 'Nihal-live/Erabous_Kernel' }} @ ${{ github.event.inputs.kernel_ref || 'a16_base' }}"
+          echo "Runner label : ${{ github.event.inputs.runner_label || 'blacksmith-8vcpu-ubuntu-2404' }}"
 
-      - name: Free disk space
+      - name: Runner info + free disk space
         run: |
+          echo "Runner: $(hostname)  CPUs: $(nproc)  RAM: $(free -h | awk '/^Mem:/{print $2}')"
+          df -h /
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android \
                       /usr/share/swift /opt/hostedtoolcache/CodeQL \
                       /usr/local/share/boost /usr/lib/jvm 2>/dev/null || true
@@ -111,8 +125,9 @@ jobs:
           sudo apt-get update -y
           sudo apt-get install -y --no-install-recommends \
             clang lld llvm zip ccache pigz zstd bc bison flex \
-            libssl-dev libelf-dev lz4 lzop
+            libssl-dev libelf-dev lz4 lzop rclone
           ccache --version | head -1
+          rclone version | head -1
 
       - name: Restore Neutron Clang
         id: neutron-cache
@@ -149,9 +164,39 @@ jobs:
           path: ${{ env.NEUTRON_DIR }}
           key: ${{ steps.neutron-cache.outputs.cache-primary-key }}
 
-      - name: Restore ccache (GitHub Actions cache — fast path)
+      # L1: Blacksmith Sticky Disk — instant mount (no download), auto-committed
+      # at job end even if the build fails. Only on Blacksmith runners.
+      - name: Mount ccache sticky disk (Blacksmith L1)
+        if: startsWith(github.event.inputs.runner_label || 'blacksmith-8vcpu-ubuntu-2404', 'blacksmith-')
+        uses: useblacksmith/stickydisk@v1
+        with:
+          key: erabous-ccache-a16-base-v1
+          path: /home/runner/.ccache
+
+      - name: Check ccache state
+        id: ccache-state
+        run: |
+          set -euo pipefail
+          mkdir -p "$CCACHE_DIR"
+          if [ "${{ github.event.inputs.clean_ccache }}" = "true" ]; then
+            echo "clean_ccache requested -> wiping ccache dir"
+            find "$CCACHE_DIR" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+          fi
+          ENTRIES=$(find "$CCACHE_DIR" -type f 2>/dev/null | wc -l)
+          if [ "$ENTRIES" -gt 0 ]; then
+            echo "has_data=true" >> "$GITHUB_OUTPUT"
+            echo "Sticky disk already has $ENTRIES ccache files:"
+            du -sh "$CCACHE_DIR"
+          else
+            echo "has_data=false" >> "$GITHUB_OUTPUT"
+            echo "ccache dir is empty -> will restore from fallbacks"
+          fi
+
+      # L2: actions/cache — on Blacksmith runners this is automatically redirected
+      # to the colocated Blacksmith cache (~400 MB/s, no workflow change needed).
+      - name: Restore ccache from Actions cache (L2)
         id: ccache-restore
-        if: github.event.inputs.clean_ccache != 'true'
+        if: github.event.inputs.clean_ccache != 'true' && steps.ccache-state.outputs.has_data != 'true'
         uses: actions/cache/restore@v4
         with:
           path: /home/runner/.ccache
@@ -160,11 +205,14 @@ jobs:
             ccache-${{ runner.os }}-${{ env.NEUTRON_TAG }}-${{ hashFiles('kernel/arch/arm64/configs/vendor/xiaomi/miatoll_defconfig', 'kernel/build.sh', 'kernel/Makefile') }}-
             ccache-${{ runner.os }}-${{ env.NEUTRON_TAG }}-
 
-      - name: Restore ccache vault (Release assets — persistent mass storage)
-        if: github.event.inputs.clean_ccache != 'true' && steps.ccache-restore.outputs.cache-hit != 'true'
+      # L3: GitHub Release vault — persistent mass storage, survives cache eviction.
+      - name: Restore ccache vault (L3)
+        id: vault-restore
+        if: github.event.inputs.clean_ccache != 'true' && steps.ccache-state.outputs.has_data != 'true' && steps.ccache-restore.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
-          echo "Actions cache miss -> trying ccache vault release '$VAULT_TAG'"
+          echo "restored=false" >> "$GITHUB_OUTPUT"
+          echo "Trying ccache vault release '$VAULT_TAG' ..."
           ASSETS=$(gh release view "$VAULT_TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' 2>/dev/null || true)
           if [ -z "$ASSETS" ]; then
             echo "No cache vault found yet — cold start"
@@ -188,13 +236,34 @@ jobs:
           fi
           cat "$RUNNER_TEMP/vault"/ccache-${LATEST}-part-* | tar -xf - -C "$HOME"
           echo "Restored ccache vault generation $LATEST ($COUNT parts)"
-          du -sh "$CCACHE_DIR" || true
+          du -sh "$CCACHE_DIR"
+          echo "restored=true" >> "$GITHUB_OUTPUT"
+
+      # L4: Optional Cloudflare R2 / S3 via rclone (incremental sync).
+      # Activates automatically when repo secrets R2_ENDPOINT/R2_BUCKET/
+      # R2_ACCESS_KEY_ID/R2_SECRET_ACCESS_KEY are set.
+      - name: Restore ccache from R2 (L4)
+        if: github.event.inputs.clean_ccache != 'true' && steps.ccache-state.outputs.has_data != 'true' && steps.ccache-restore.outputs.cache-hit != 'true' && steps.vault-restore.outputs.restored != 'true' && env.R2_ENDPOINT != '' && env.R2_BUCKET != ''
+        env:
+          RCLONE_CONFIG_R2_TYPE: s3
+          RCLONE_CONFIG_R2_PROVIDER: Cloudflare
+          RCLONE_CONFIG_R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          RCLONE_CONFIG_R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          RCLONE_CONFIG_R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+        run: |
+          set -euo pipefail
+          echo "Restoring ccache from R2 bucket '$R2_BUCKET' ..."
+          rclone copy "r2:${R2_BUCKET}/erabous-ccache" "$CCACHE_DIR" \
+            --fast-list --transfers 16 --checkers 32 --stats-one-line --stats 15s
+          du -sh "$CCACHE_DIR"
 
       - name: Build bare kernel
         id: build
         working-directory: kernel
         env:
           NEUTRON_DIR: ${{ env.NEUTRON_DIR }}
+          CCACHE_DIR: ${{ env.CCACHE_DIR }}
+          CCACHE_MAXSIZE: ${{ env.CCACHE_MAXSIZE }}
         run: |
           set -o pipefail
           chmod +x build.sh
@@ -203,7 +272,8 @@ jobs:
       - name: Show ccache stats
         if: always()
         run: |
-          ccache -s 2>/dev/null | head -25 || true
+          echo "=== before/after snapshot ==="
+          ccache -s 2>/dev/null | head -30 || true
           du -sh "$CCACHE_DIR" 2>/dev/null || true
 
       - name: Verify no KernelSU in config
@@ -217,15 +287,15 @@ jobs:
           test -f kernel/out/arch/arm64/boot/Image
           echo "verified: no KSU/SUSFS/KPM config; Image built"
 
-      - name: Save ccache to Actions cache (fast path)
-        if: ${{ !cancelled() && steps.ccache-restore.outputs.cache-hit != 'true' && steps.ccache-restore.outputs.cache-primary-key != '' }}
+      - name: Save ccache to Actions cache (L2 backup)
+        if: ${{ !cancelled() && github.event.inputs.clean_ccache != 'true' }}
         continue-on-error: true
         uses: actions/cache/save@v4
         with:
           path: /home/runner/.ccache
-          key: ${{ steps.ccache-restore.outputs.cache-primary-key }}
+          key: ccache-${{ runner.os }}-${{ env.NEUTRON_TAG }}-${{ hashFiles('kernel/arch/arm64/configs/vendor/xiaomi/miatoll_defconfig', 'kernel/build.sh', 'kernel/Makefile') }}-${{ github.run_id }}-${{ github.run_attempt }}
 
-      - name: Save ccache vault (Release assets — saved on every run, even on failure)
+      - name: Save ccache vault (L3 — every run, even on failure)
         if: always()
         continue-on-error: true
         timeout-minutes: 45
@@ -269,6 +339,27 @@ jobs:
           fi
           echo "Vault generations kept: $(gh release view "$VAULT_TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | sed -n 's/^ccache-\([^-]*\)-part-[0-9][0-9]*$/\1/p' | sort -u | tr '\n' ' ')"
 
+      - name: Save ccache to R2 (L4 — incremental, every run)
+        if: always() && env.R2_ENDPOINT != '' && env.R2_BUCKET != ''
+        continue-on-error: true
+        timeout-minutes: 45
+        env:
+          RCLONE_CONFIG_R2_TYPE: s3
+          RCLONE_CONFIG_R2_PROVIDER: Cloudflare
+          RCLONE_CONFIG_R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          RCLONE_CONFIG_R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          RCLONE_CONFIG_R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+        run: |
+          set -euo pipefail
+          if [ ! -d "$CCACHE_DIR" ] || [ -z "$(ls -A "$CCACHE_DIR" 2>/dev/null)" ]; then
+            echo "No ccache data to sync"
+            exit 0
+          fi
+          echo "Syncing ccache to R2 bucket '$R2_BUCKET' ..."
+          rclone sync "$CCACHE_DIR" "r2:${R2_BUCKET}/erabous-ccache" \
+            --fast-list --transfers 16 --checkers 32 --stats-one-line --stats 15s
+          echo "R2 sync complete"
+
       - name: Upload kernel zip artifact
         if: success()
         uses: actions/upload-artifact@v4
@@ -284,14 +375,19 @@ jobs:
         run: |
           set -euo pipefail
           TAG="v${ERABOUS_VER}"
+          PRE=""
           case "$RELEASE_MODE" in
             test) TAG="${TAG}-test"; PRE="--prerelease" ;;
             prerelease) PRE="--prerelease" ;;
             stable) PRE="" ;;
           esac
-          gh release create "$TAG" kernel/AnyKernel/Erabous-Kernel-*.zip \
-            --repo "$GITHUB_REPOSITORY" \
-            --target "${{ github.sha }}" \
-            --title "Erabous Kernel ${ERABOUS_VER} (miatoll, bare)" \
-            --notes "Bare kernel build from ${{ github.event.inputs.kernel_repo || 'Nihal-live/Erabous_Kernel' }} @ ${{ github.event.inputs.kernel_ref || 'a16_base' }}, commit $(git -C kernel rev-parse --short HEAD). No KernelSU/SukiSU/SUSFS/KPM." \
-            $PRE || true
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" kernel/AnyKernel/Erabous-Kernel-*.zip --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$TAG" kernel/AnyKernel/Erabous-Kernel-*.zip \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "${{ github.sha }}" \
+              --title "Erabous Kernel ${ERABOUS_VER} (miatoll, bare)" \
+              --notes "Bare kernel build from ${{ github.event.inputs.kernel_repo || 'Nihal-live/Erabous_Kernel' }} @ ${{ github.event.inputs.kernel_ref || 'a16_base' }}, commit $(git -C kernel rev-parse --short HEAD). No KernelSU/SukiSU/SUSFS/KPM." \
+              $PRE
+          fi
