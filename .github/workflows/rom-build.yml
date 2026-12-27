@@ -88,14 +88,14 @@ jobs:
           echo "GEN=$gen" >> "$GITHUB_ENV"
           echo "gen=$gen" >> "$GITHUB_OUTPUT"
           echo "gen=$gen"
-          # Keep ccache comfortably inside the runner disk: full 80G on 750GB Blacksmith,
+          # Keep ccache comfortably inside the runner disk: full 100G on 750GB Blacksmith,
           # smaller on alternate 256-288GB runners.
           total_kb="$(df -Pk /home/runner/work 2>/dev/null | awk 'NR==2{print $2}')"
           total_gb="$(( ${total_kb:-0} / 1048576 ))"
           if [ "$total_gb" -gt 0 ] && [ "$total_gb" -lt 450 ]; then
             ccache_max="24G"
           else
-            ccache_max="80G"
+            ccache_max="100G"
           fi
           echo "CCACHE_MAXSIZE=$ccache_max" >> "$GITHUB_ENV"
           echo "Disk total ~${total_gb}G; CCACHE_MAXSIZE=$ccache_max"
