@@ -204,7 +204,7 @@ restore_kind_from_release() {
 
 restore_kind() {
   local kind="$1" method
-  local order="${RESTORE_ORDER:-ghcr,hf,release}"
+  local order="${RESTORE_ORDER:-hf,ghcr,release}"
   for method in ${order//,/ }; do
     case "$method" in
       ghcr)
