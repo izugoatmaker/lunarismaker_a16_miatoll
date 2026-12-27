@@ -1,0 +1,79 @@
+name: Upload ROM to Gofile
+
+on:
+  workflow_run:
+    workflows:
+      - "Warm ROM ccache (LunarisOS A16 miatoll)"
+      - "Build ROM (LunarisOS A16 miatoll, cached)"
+    types:
+      - completed
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "Run ID to take the ROM artifact from (empty = latest successful warm-ccache run)"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: gofile-upload-${{ github.event.workflow_run.id || inputs.run_id || 'latest' }}
+  cancel-in-progress: false
+
+jobs:
+  upload:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: Checkout scripts
+        uses: actions/checkout@v4
+
+      - name: Download ROM artifact
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          REPO="${{ github.repository }}"
+          RUN_ID="${{ github.event.workflow_run.id }}"
+          if [ -z "$RUN_ID" ]; then RUN_ID="${{ inputs.run_id }}"; fi
+          if [ -z "$RUN_ID" ]; then
+            RUN_ID="$(gh run list --repo "$REPO" --workflow warm-ccache.yml --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')"
+          fi
+          [ -n "$RUN_ID" ] || { echo "No successful ROM run found"; exit 1; }
+          echo "Source run: $RUN_ID"
+          ART="$(gh api "repos/$REPO/actions/runs/$RUN_ID/artifacts" --jq '[.artifacts[] | select(.expired == false and (.name | startswith("LunarisOS-A16-miatoll-")))] | sort_by(.created_at) | .[-1].name // empty')"
+          [ -n "$ART" ] || { echo "No ROM artifact found in run $RUN_ID"; exit 1; }
+          echo "Artifact: $ART"
+          mkdir -p dist
+          gh run download "$RUN_ID" --repo "$REPO" --name "$ART" --dir dist
+          ZIP="$(find dist -type f -name '*.zip' | head -1)"
+          [ -n "$ZIP" ] || { echo "ROM zip missing from artifact"; exit 1; }
+          echo "ZIP=$ZIP" >> "$GITHUB_ENV"
+          echo "ARTIFACT=$ART" >> "$GITHUB_ENV"
+          ls -lh "$ZIP"
+          df -h .
+
+      - name: Upload to Gofile
+        shell: bash
+        run: |
+          set -euo pipefail
+          TITLE="${ARTIFACT:-$(basename "$ZIP")}"
+          python3 scripts/gofile_upload.py "$ZIP" "$TITLE" | tee gofile.out
+          URL="$(grep -m1 '^GOFILE_URL=' gofile.out | cut -d= -f2- || true)"
+          [ -n "$URL" ] || { echo "Gofile upload did not return a download page"; exit 1; }
+          {
+            echo "### ROM uploaded to Gofile"
+            echo ""
+            echo "- Artifact: \`${ARTIFACT}\`"
+            echo "- Download: ${URL}"
+            echo "- Note: Gofile free links may expire after inactivity."
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "GOFILE_URL=$URL" >> "$GITHUB_ENV"
+
+      - name: Result
+        run: echo "Gofile download page: $GOFILE_URL"
