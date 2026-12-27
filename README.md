@@ -62,5 +62,5 @@ Every ROM workflow takes a free-form `runner_label` input, so switching provider
 
 Smaller-disk runners are handled automatically:
 - The build job frees preinstalled runner bloat (Android SDK, .NET, GHC, CodeQL, Chrome/Edge, Docker images, swap) before installing dependencies.
-- `CCACHE_MAXSIZE` is set dynamically: `150G` on >=450 GB disks, `24G` on smaller (256-288 GB) runners.
+- `CCACHE_MAXSIZE` is set dynamically: `300G` on >=450 GB disks, `24G` on smaller (256-288 GB) runners.
 - Full ROM source/out still needs ~200+ GB, so `ubuntu-24.04` (14-70 GB) remains unsupported.
