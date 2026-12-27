@@ -196,15 +196,22 @@ jobs:
         id: build
         shell: bash
         run: |
-          set -eo pipefail
+          # Do NOT enable -e/pipefail while sourcing envsetup.sh or running lunch/m:
+          # AOSP's get_build_var helper uses cat/tr/grep pipelines that return SIGPIPE,
+          # which pipefail turns into a fatal error. We capture m's own exit via PIPESTATUS.
+          set +e
+          set +o pipefail
           export PATH="$HOME/.local/bin:$PATH"
-          cd "$ROM_DIR"
+          cd "$ROM_DIR" || exit 1
           set +u
-          source build/envsetup.sh
-          lunch "$LUNCH_TARGET"
+          source build/envsetup.sh || { echo "envsetup failed"; exit 1; }
+          lunch "$LUNCH_TARGET" || { echo "lunch failed"; exit 1; }
+          set -u
           ccache -z || true
           m "$BUILD_TARGET" -j"$(nproc --all)" 2>&1 | tee "$ROM_ROOT/build.log"
-          set -u
+          rc=${PIPESTATUS[0]}
+          echo "m exit code: $rc"
+          exit "$rc"
 
       - name: Collect ROM zip
         id: collect
