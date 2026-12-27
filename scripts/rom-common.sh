@@ -39,20 +39,44 @@ write_local_manifest() {
 XML
 }
 
+repo_sync_with_retry() {
+  # Extra repo sync args may be passed (e.g. --force-sync).
+  # android.googlesource.com rate-limits anonymous IPs (HTTP 429) during big syncs,
+  # so retry with backoff and fewer parallel jobs each time.
+  local jobs attempt delay
+  jobs="$(nproc --all)"
+  for attempt in 1 2 3 4 5 6; do
+    if ( cd "$ROM_DIR" && repo sync -c -j"$jobs" --no-clone-bundle --no-tags "$@" ); then
+      return 0
+    fi
+    if [ "$attempt" -ge 6 ]; then
+      log "repo sync failed after $attempt attempts"
+      return 1
+    fi
+    delay=$(( attempt * 30 ))
+    log "repo sync failed (attempt $attempt); retrying in ${delay}s with -j$jobs"
+    sleep "$delay"
+    if [ "$jobs" -gt 4 ]; then
+      jobs=$(( jobs / 2 ))
+      [ "$jobs" -ge 4 ] || jobs=4
+    fi
+  done
+}
+
 init_repo_fresh() {
   mkdir -p "$ROM_ROOT" || return 1
   rm -rf "$ROM_DIR" || return 1
   mkdir -p "$ROM_DIR" || return 1
   ( cd "$ROM_DIR" && repo init -u https://github.com/Lunaris-AOSP/android -b 16.2 --git-lfs --depth=1 ) || return 1
   write_local_manifest || return 1
-  ( cd "$ROM_DIR" && repo sync -c -j"$(nproc --all)" --force-sync --no-clone-bundle --no-tags ) || return 1
+  repo_sync_with_retry --force-sync || return 1
 }
 
 sync_repo_incremental() {
   [ -d "$ROM_DIR/.repo" ] || return 1
   ( cd "$ROM_DIR" && repo init -u https://github.com/Lunaris-AOSP/android -b 16.2 --git-lfs --depth=1 ) || return 1
   write_local_manifest || return 1
-  ( cd "$ROM_DIR" && repo sync -c -j"$(nproc --all)" --no-clone-bundle --no-tags ) || return 1
+  repo_sync_with_retry || return 1
 }
 
 manifest_parts() {
