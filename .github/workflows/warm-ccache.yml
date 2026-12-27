@@ -33,7 +33,7 @@ jobs:
     uses: ./.github/workflows/rom-build.yml
     with:
       runner_label: ${{ inputs.runner_label }}
-      fresh_source: true
+      fresh_source: false
       kernel_repo: Nihal-live/Erabous_Kernel
       kernel_ref: ${{ inputs.kernel_ref }}
       device_repo: izunamaker/android_device_xiaomi_miatoll
