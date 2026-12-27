@@ -209,7 +209,7 @@ save_kind() {
       log "ccache dir is empty; nothing to save"
       rm -rf "$dir"; return 1
     fi
-    if ! ( cd "$CCACHE_DIR" && tar --exclude=./tmp -I 'zstd -T0 -1' -cf - . ) | split -b 1500M -d -a 3 "$dir/${kind}-${gen}-part-"; then
+    if ! ( cd "$CCACHE_DIR" && tar --exclude=./tmp -I 'zstd -T0 -1' -cf - . ) | split -b 1500M -d -a 3 - "$dir/${kind}-${gen}-part-"; then
       log "Failed to archive ccache"
       rm -rf "$dir"; return 1
     fi
@@ -218,7 +218,7 @@ save_kind() {
       log "ROM source tree missing; nothing to save"
       rm -rf "$dir"; return 1
     fi
-    if ! ( cd "$ROM_DIR" && tar --exclude=./out -I 'zstd -T0 -1' -cf - . ) | split -b 1500M -d -a 3 "$dir/${kind}-${gen}-part-"; then
+    if ! ( cd "$ROM_DIR" && tar --exclude=./out -I 'zstd -T0 -1' -cf - . ) | split -b 1500M -d -a 3 - "$dir/${kind}-${gen}-part-"; then
       log "Failed to archive source"
       rm -rf "$dir"; return 1
     fi
