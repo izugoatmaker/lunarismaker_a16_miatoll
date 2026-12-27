@@ -76,4 +76,5 @@ jobs:
           echo "GOFILE_URL=$URL" >> "$GITHUB_ENV"
 
       - name: Result
-        run: echo "Gofile download page: $GOFILE_URL"
+        run: |
+          echo "Gofile download page: $GOFILE_URL"
