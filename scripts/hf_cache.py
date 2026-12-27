@@ -102,10 +102,15 @@ def main() -> None:
             return
         del_paths = [p for p in files if any(p.startswith(f"{prefix}{g}/") for g in old)]
         print(f"prune {kind}: deleting {len(del_paths)} files from gens {old}")
+        # huggingface_hub renamed `paths` to `delete_patterns` in newer releases.
+        import inspect
+
+        params = inspect.signature(API.delete_files).parameters
+        key = "delete_patterns" if "delete_patterns" in params else "paths"
         API.delete_files(
             repo_id=REPO,
             repo_type="dataset",
-            paths=del_paths,
+            **{key: del_paths},
             commit_message=f"Prune old {kind} cache generations",
         )
 
