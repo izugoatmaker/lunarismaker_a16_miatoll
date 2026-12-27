@@ -95,7 +95,7 @@ jobs:
           if [ "$total_gb" -gt 0 ] && [ "$total_gb" -lt 450 ]; then
             ccache_max="24G"
           else
-            ccache_max="150G"
+            ccache_max="300G"
           fi
           echo "CCACHE_MAXSIZE=$ccache_max" >> "$GITHUB_ENV"
           echo "Disk total ~${total_gb}G; CCACHE_MAXSIZE=$ccache_max"
@@ -225,6 +225,17 @@ jobs:
           cp "$zipfile" "$GITHUB_WORKSPACE/dist/"
           echo "ROM_ZIP=$GITHUB_WORKSPACE/dist/$(basename "$zipfile")" >> "$GITHUB_ENV"
           ls -lh "$GITHUB_WORKSPACE/dist/"
+
+      - name: Remove out/ before archiving caches
+        if: always()
+        continue-on-error: true
+        shell: bash
+        run: |
+          # The ROM zip was already copied to dist/; out/ is not reused between runs,
+          # so drop it to free 100+ GB before archiving ccache/source.
+          du -sh "$ROM_DIR/out" 2>/dev/null || true
+          rm -rf "$ROM_DIR/out"
+          df -h "$ROM_ROOT" || true
 
       - name: Show ccache stats
         if: always()
