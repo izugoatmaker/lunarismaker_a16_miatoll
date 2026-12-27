@@ -55,7 +55,7 @@ def pick_server():
 
 def create_folder(token, parent, name):
     r = http_json(f"{API}/contents/createFolder",
-                  {"parentFolderId": parent, "folderName": name}, token=token)
+                  {"parentFolderId": parent, "folderName": name, "public": True}, token=token)
     if r.get("status") != "ok":
         raise RuntimeError(f"createFolder failed: {r}")
     return r["data"]["id"]
