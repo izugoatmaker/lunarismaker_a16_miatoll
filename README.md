@@ -19,8 +19,6 @@ multi-layer persistent ccache**.
 | L2 | **GitHub Release `ccache-vault`** (1.8 GB split parts, newest 2 gens) | **Free** | Saved every run (`if: always()`), survives failures/evictions |
 | L3 | **Cloudflare R2 / S3 via rclone** (optional) | **Free 10 GB** tier, 0 egress | Auto-enabled when secrets `R2_ENDPOINT`, `R2_BUCKET`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` exist |
 
-Not used: Blacksmith Sticky Disk ($0.50/GB-month, not free).
-
 ## Blacksmith free tier note
 3,000 free 2-vCPU minutes per month; a 16-vCPU runner consumes 8× (≈375 min/month).
 
@@ -45,20 +43,6 @@ ROM cache layers (all free):
 2. GHCR OCI artifacts `ghcr.io/izugoatmaker/lunarismaker-a16-miatoll-rom-cache` — fast restore mirror
 3. GitHub Release `rom-cache-vault` — durable split-part fallback (keep 2 gens)
 4. Blacksmith colocated Actions cache — kernel workflow
-
-Fixed environment for deterministic ccache hits: fixed path `/home/runner/work/lunaris/lunaris`, `KBUILD_BUILD_TIMESTAMP="Sat Dec 26 00:00:00 UTC 2026"`, `SOURCE_DATE_EPOCH=1798243200`, `CCACHE_MAXSIZE=80G`, fixed sloppiness.
-
-## Optional / alternate runners
-
-Every ROM workflow takes a free-form `runner_label` input, so switching providers is a one-line label change (the cache stack HF/GHCR/Release is runner-independent):
-
-| Provider | `runner_label` | Specs | Notes |
-|---|---|---|---|
-| Blacksmith (default) | `blacksmith-16vcpu-ubuntu-2404` | 16 vCPU / 64 GB / 750 GB SSD | Free 3000 2-vCPU-min/mo; new org needs manual approval via Blacksmith support |
-| Blacksmith larger | `blacksmith-32vcpu-ubuntu-2404` | 32 vCPU / 128 GB / 1.5 TB | Same free vCPU-min quota, ~2x faster cold build |
-| Namespace (30-day trial, no card) | `nscloud-ubuntu-24.04-amd64-16x64` | 16 vCPU / 64 GB / 288 GB | Install Namespace GitHub App first; trial has no recurring free tier |
-| WarpBuild (signup credit, no card to start) | `warp-ubuntu-latest-x64-16x-xfast` | 26 vCPU / 64 GB / 256 GB | $10 signup credit (~200 min on this label), then card; 150/256 GB disk is tight |
-| Self-hosted | `self-hosted` | Your machine (x86_64 Linux, >=16 GB RAM, >=300 GB free disk) | Truly free if you own the hardware |
 
 Smaller-disk runners are handled automatically:
 - The build job frees preinstalled runner bloat (Android SDK, .NET, GHC, CodeQL, Chrome/Edge, Docker images, swap) before installing dependencies.
