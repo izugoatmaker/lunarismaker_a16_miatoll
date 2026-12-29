@@ -76,7 +76,10 @@ sync_repo_incremental() {
   [ -d "$ROM_DIR/.repo" ] || return 1
   ( cd "$ROM_DIR" && repo init -u https://github.com/Lunaris-AOSP/android -b 16.2 --git-lfs --depth=1 ) || return 1
   write_local_manifest || return 1
-  repo_sync_with_retry || return 1
+  # Restored source snapshots can carry stale .repo/projects hooks/worktree metadata
+  # (e.g. "hooks is different ... Cannot fetch --force-sync not enabled").
+  # The restored tree is a disposable cache, so allow repo to overwrite work trees.
+  repo_sync_with_retry --force-sync || return 1
 }
 
 manifest_parts() {
